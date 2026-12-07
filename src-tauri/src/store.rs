@@ -34,10 +34,13 @@ pub struct PublicState {
     pub is_blocking_enabled: bool,
     pub is_password_enabled: bool,
     pub is_unlocked: bool,
+    pub has_pending_changes: bool,
 }
 
 pub struct BlockerStore {
     pub config: PersistedConfig,
+    pub applied_domains: Vec<String>,
+    pub applied_blocking_enabled: bool,
     pub is_unlocked: bool,
     config_path: PathBuf,
 }
@@ -50,9 +53,14 @@ impl BlockerStore {
             .and_then(|s| serde_json::from_str::<PersistedConfig>(&s).ok())
             .unwrap_or_default();
 
+        let applied_domains = config.blocked_domains.clone();
+        let applied_blocking_enabled = config.is_blocking_enabled;
         let is_unlocked = !config.is_password_enabled;
+
         Self {
             config,
+            applied_domains,
+            applied_blocking_enabled,
             is_unlocked,
             config_path,
         }
@@ -62,21 +70,47 @@ impl BlockerStore {
         !self.config.is_password_enabled || self.is_unlocked
     }
 
+    pub fn has_pending_changes(&self) -> bool {
+        self.config.blocked_domains != self.applied_domains
+            || self.config.is_blocking_enabled != self.applied_blocking_enabled
+    }
+
+    pub fn mark_applied(&mut self) -> Result<(), String> {
+        self.applied_domains = self.config.blocked_domains.clone();
+        self.applied_blocking_enabled = self.config.is_blocking_enabled;
+        self.save()
+    }
+
+    pub fn discard_changes(&mut self) {
+        self.config.blocked_domains = self.applied_domains.clone();
+        self.config.is_blocking_enabled = self.applied_blocking_enabled;
+    }
+
     pub fn public_state(&self) -> PublicState {
         PublicState {
             blocked_domains: self.config.blocked_domains.clone(),
             is_blocking_enabled: self.config.is_blocking_enabled,
             is_password_enabled: self.config.is_password_enabled,
             is_unlocked: self.is_unlocked,
+            has_pending_changes: self.has_pending_changes(),
         }
     }
 
+    /// Saves only the last-applied blocking state alongside password settings,
+    /// so unapplied drafts aren't mistakenly treated as applied after restart.
     pub fn save(&self) -> Result<(), String> {
         if let Some(parent) = self.config_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config directory: {}", e))?;
         }
-        let json = serde_json::to_string_pretty(&self.config)
+        let persisted = PersistedConfig {
+            blocked_domains: self.applied_domains.clone(),
+            is_blocking_enabled: self.applied_blocking_enabled,
+            is_password_enabled: self.config.is_password_enabled,
+            password_salt: self.config.password_salt.clone(),
+            password_hash: self.config.password_hash.clone(),
+        };
+        let json = serde_json::to_string_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
         fs::write(&self.config_path, json)
             .map_err(|e| format!("Failed to write config file: {}", e))
@@ -163,5 +197,24 @@ mod tests {
         let h3 = hash_password("wrong", &salt);
         assert_eq!(h1, h2);
         assert_ne!(h1, h3);
+    }
+
+    #[test]
+    fn tracks_pending_changes_and_discard() {
+        let mut store = BlockerStore {
+            config: PersistedConfig::default(),
+            applied_domains: vec![],
+            applied_blocking_enabled: true,
+            is_unlocked: true,
+            config_path: PathBuf::from("/tmp/siteblocker-unused-test.json"),
+        };
+
+        assert!(!store.has_pending_changes());
+        store.config.blocked_domains.push("reddit.com".into());
+        assert!(store.has_pending_changes());
+
+        store.discard_changes();
+        assert!(!store.has_pending_changes());
+        assert!(store.config.blocked_domains.is_empty());
     }
 }

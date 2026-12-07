@@ -6,6 +6,7 @@ interface BlockerState {
   isBlockingEnabled: boolean;
   isPasswordEnabled: boolean;
   isUnlocked: boolean;
+  hasPendingChanges: boolean;
 }
 
 type ModalMode = null | "set-password" | "unlock" | "disable-password";
@@ -16,6 +17,7 @@ export default function App() {
     isBlockingEnabled: true,
     isPasswordEnabled: false,
     isUnlocked: true,
+    hasPendingChanges: false,
   });
 
   const [urlInput, setUrlInput] = useState("");
@@ -52,29 +54,49 @@ export default function App() {
     e.preventDefault();
     if (!urlInput.trim() || !canEdit || busy) return;
     clearFeedback();
-    setBusy(true);
     try {
       const next = await invoke<BlockerState>("add_domain", {
         rawInput: urlInput,
       });
       setState(next);
       setUrlInput("");
-      setStatus("Website added to blocklist.");
     } catch (err) {
       setError(String(err));
-    } finally {
-      setBusy(false);
     }
   }
 
   async function handleRemoveDomain(domain: string) {
     if (!canEdit || busy) return;
     clearFeedback();
-    setBusy(true);
     try {
       const next = await invoke<BlockerState>("remove_domain", { domain });
       setState(next);
-      setStatus(`Removed ${domain}.`);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleToggleBlocking(enabled: boolean) {
+    if (!canEdit || busy) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("set_blocking_enabled", {
+        enabled,
+      });
+      setState(next);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleApplyChanges() {
+    if (!canEdit || busy || !state.hasPendingChanges) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      const next = await invoke<BlockerState>("apply_changes");
+      setState(next);
+      setStatus("Changes applied system-wide.");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -82,20 +104,15 @@ export default function App() {
     }
   }
 
-  async function handleToggleBlocking(enabled: boolean) {
-    if (!canEdit || busy) return;
+  async function handleDiscardChanges() {
+    if (!canEdit || busy || !state.hasPendingChanges) return;
     clearFeedback();
-    setBusy(true);
     try {
-      const next = await invoke<BlockerState>("set_blocking_enabled", {
-        enabled,
-      });
+      const next = await invoke<BlockerState>("discard_changes");
       setState(next);
-      setStatus(enabled ? "Blocking enabled." : "Blocking paused.");
+      setStatus("Unsaved changes discarded.");
     } catch (err) {
       setError(String(err));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -192,7 +209,7 @@ export default function App() {
           <h1>SiteBlocker</h1>
           <p className="subtitle">
             {count === 0
-              ? "No sites blocked yet"
+              ? "No sites in blocklist"
               : state.isBlockingEnabled
                 ? `Blocking ${count} ${count === 1 ? "site" : "sites"} across all browsers`
                 : `Paused (${count} ${count === 1 ? "site" : "sites"} saved)`}
@@ -223,6 +240,28 @@ export default function App() {
       {state.isPasswordEnabled && !state.isUnlocked && (
         <div className="banner banner-locked">
           Settings are locked. Unlock with your password to make changes.
+        </div>
+      )}
+
+      {state.hasPendingChanges && (
+        <div className="banner banner-pending">
+          <span>You have unapplied changes.</span>
+          <div className="banner-actions">
+            <button
+              className="btn btn-secondary"
+              disabled={!canEdit || busy}
+              onClick={handleDiscardChanges}
+            >
+              Discard
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={!canEdit || busy}
+              onClick={handleApplyChanges}
+            >
+              {busy ? "Applying..." : "Apply Changes"}
+            </button>
+          </div>
         </div>
       )}
 
@@ -260,7 +299,7 @@ export default function App() {
             className="btn btn-primary"
             disabled={!canEdit || busy || !urlInput.trim()}
           >
-            {busy ? "Applying..." : "Add"}
+            Add
           </button>
         </form>
 
@@ -309,8 +348,9 @@ export default function App() {
       )}
 
       <footer className="footer">
-        Blocks domains via the OS hosts file (automatically includes{" "}
-        <code>www</code>). If Chrome still loads a blocked site, disable{" "}
+        Add or remove as many sites as you want, then click{" "}
+        <strong>Apply Changes</strong> once to update your system hosts file. If
+        Chrome still loads a blocked site, disable{" "}
         <strong>Use secure DNS</strong> in Chrome Security settings.
       </footer>
 
