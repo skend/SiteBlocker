@@ -124,9 +124,25 @@ fn lock(state: State<'_, AppState>) -> Result<PublicState, String> {
     Ok(store.public_state())
 }
 
+#[tauri::command]
+fn set_auto_update_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<PublicState, String> {
+    let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
+    if !store.can_edit() {
+        return Err("Settings are locked. Unlock with your password first.".to_string());
+    }
+    store.config.auto_update_enabled = enabled;
+    store.save()?;
+    Ok(store.public_state())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState(Mutex::new(BlockerStore::load())))
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -138,7 +154,8 @@ pub fn run() {
             enable_password,
             disable_password,
             unlock,
-            lock
+            lock,
+            set_auto_update_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running SiteBlocker");

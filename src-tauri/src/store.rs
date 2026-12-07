@@ -12,6 +12,8 @@ pub struct PersistedConfig {
     pub is_password_enabled: bool,
     pub password_salt: Option<String>,
     pub password_hash: Option<String>,
+    #[serde(default)]
+    pub auto_update_enabled: bool,
 }
 
 impl Default for PersistedConfig {
@@ -22,6 +24,7 @@ impl Default for PersistedConfig {
             is_password_enabled: false,
             password_salt: None,
             password_hash: None,
+            auto_update_enabled: false,
         }
     }
 }
@@ -35,6 +38,7 @@ pub struct PublicState {
     pub is_password_enabled: bool,
     pub is_unlocked: bool,
     pub has_pending_changes: bool,
+    pub auto_update_enabled: bool,
 }
 
 pub struct BlockerStore {
@@ -93,10 +97,11 @@ impl BlockerStore {
             is_password_enabled: self.config.is_password_enabled,
             is_unlocked: self.is_unlocked,
             has_pending_changes: self.has_pending_changes(),
+            auto_update_enabled: self.config.auto_update_enabled,
         }
     }
 
-    /// Saves only the last-applied blocking state alongside password settings,
+    /// Saves only the last-applied blocking state alongside password and update settings,
     /// so unapplied drafts aren't mistakenly treated as applied after restart.
     pub fn save(&self) -> Result<(), String> {
         if let Some(parent) = self.config_path.parent() {
@@ -109,6 +114,7 @@ impl BlockerStore {
             is_password_enabled: self.config.is_password_enabled,
             password_salt: self.config.password_salt.clone(),
             password_hash: self.config.password_hash.clone(),
+            auto_update_enabled: self.config.auto_update_enabled,
         };
         let json = serde_json::to_string_pretty(&persisted)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;

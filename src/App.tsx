@@ -1,5 +1,7 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 
 interface BlockerState {
   blockedDomains: string[];
@@ -7,6 +9,7 @@ interface BlockerState {
   isPasswordEnabled: boolean;
   isUnlocked: boolean;
   hasPendingChanges: boolean;
+  autoUpdateEnabled: boolean;
 }
 
 type ModalMode = null | "set-password" | "unlock" | "disable-password";
@@ -18,12 +21,18 @@ export default function App() {
     isPasswordEnabled: false,
     isUnlocked: true,
     hasPendingChanges: false,
+    autoUpdateEnabled: false,
   });
 
   const [urlInput, setUrlInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const didAutoCheckRef = useRef(false);
 
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [passwordInput, setPasswordInput] = useState("");
@@ -32,11 +41,45 @@ export default function App() {
 
   const canEdit = !state.isPasswordEnabled || state.isUnlocked;
 
+  const checkForUpdates = useCallback(async (silent: boolean) => {
+    setCheckingUpdates(true);
+    if (!silent) {
+      setError(null);
+      setStatus(null);
+    }
+    try {
+      const update = await check();
+      if (update) {
+        setAvailableUpdate(update);
+        if (!silent) {
+          setStatus(`Update v${update.version} is available.`);
+        }
+      } else {
+        setAvailableUpdate(null);
+        if (!silent) {
+          setStatus("You're on the latest version.");
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        setError(`Update check failed: ${String(err)}`);
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
   useEffect(() => {
     invoke<BlockerState>("get_state")
-      .then(setState)
+      .then((loaded) => {
+        setState(loaded);
+        if (loaded.autoUpdateEnabled && !didAutoCheckRef.current) {
+          didAutoCheckRef.current = true;
+          void checkForUpdates(true);
+        }
+      })
       .catch((err) => setError(String(err)));
-  }, []);
+  }, [checkForUpdates]);
 
   function clearFeedback() {
     setError(null);
@@ -113,6 +156,40 @@ export default function App() {
       setStatus("Unsaved changes discarded.");
     } catch (err) {
       setError(String(err));
+    }
+  }
+
+  async function handleToggleAutoUpdate(enabled: boolean) {
+    if (!canEdit || busy) return;
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("set_auto_update_enabled", {
+        enabled,
+      });
+      setState(next);
+      setStatus(
+        enabled
+          ? "Automatic update checks enabled."
+          : "Automatic update checks disabled."
+      );
+      if (enabled) {
+        void checkForUpdates(true);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (!availableUpdate || installingUpdate) return;
+    clearFeedback();
+    setInstallingUpdate(true);
+    try {
+      await availableUpdate.downloadAndInstall();
+      await relaunch();
+    } catch (err) {
+      setError(`Failed to install update: ${String(err)}`);
+      setInstallingUpdate(false);
     }
   }
 
@@ -237,6 +314,19 @@ export default function App() {
         </div>
       </header>
 
+      {availableUpdate && (
+        <div className="banner banner-update">
+          <span>SiteBlocker v{availableUpdate.version} is available.</span>
+          <button
+            className="btn btn-primary"
+            disabled={installingUpdate}
+            onClick={handleInstallUpdate}
+          >
+            {installingUpdate ? "Installing..." : "Install & Restart"}
+          </button>
+        </div>
+      )}
+
       {state.isPasswordEnabled && !state.isUnlocked && (
         <div className="banner banner-locked">
           Settings are locked. Unlock with your password to make changes.
@@ -340,6 +430,33 @@ export default function App() {
           />
           <span className="slider" />
         </label>
+      </section>
+
+      <section className="card row-between">
+        <div>
+          <h2>Automatic Updates</h2>
+          <p className="hint">
+            Opt-in to check GitHub Releases for new versions on launch.
+          </p>
+        </div>
+        <div className="update-controls">
+          <button
+            className="btn btn-secondary"
+            disabled={checkingUpdates || installingUpdate}
+            onClick={() => void checkForUpdates(false)}
+          >
+            {checkingUpdates ? "Checking..." : "Check Now"}
+          </button>
+          <label className="switch">
+            <input
+              type="checkbox"
+              checked={state.autoUpdateEnabled}
+              disabled={!canEdit || busy}
+              onChange={(e) => handleToggleAutoUpdate(e.target.checked)}
+            />
+            <span className="slider" />
+          </label>
+        </div>
       </section>
 
       {error && <div className="feedback feedback-error">{error}</div>}

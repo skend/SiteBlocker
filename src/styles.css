@@ -111,9 +111,21 @@ body {
   color: var(--text);
 }
 
-.banner-actions {
+.banner-update {
   display: flex;
-  gap: 6px;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: rgba(21, 128, 61, 0.12);
+  border: 1px solid rgba(21, 128, 61, 0.28);
+  color: var(--text);
+}
+
+.banner-actions,
+.update-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .card {
