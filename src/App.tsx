@@ -1,0 +1,368 @@
+import { FormEvent, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+
+interface BlockerState {
+  blockedDomains: string[];
+  isBlockingEnabled: boolean;
+  isPasswordEnabled: boolean;
+  isUnlocked: boolean;
+}
+
+type ModalMode = null | "set-password" | "unlock" | "disable-password";
+
+export default function App() {
+  const [state, setState] = useState<BlockerState>({
+    blockedDomains: [],
+    isBlockingEnabled: true,
+    isPasswordEnabled: false,
+    isUnlocked: true,
+  });
+
+  const [urlInput, setUrlInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+
+  const [modalMode, setModalMode] = useState<ModalMode>(null);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [confirmInput, setConfirmInput] = useState("");
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const canEdit = !state.isPasswordEnabled || state.isUnlocked;
+
+  useEffect(() => {
+    invoke<BlockerState>("get_state")
+      .then(setState)
+      .catch((err) => setError(String(err)));
+  }, []);
+
+  function clearFeedback() {
+    setError(null);
+    setStatus(null);
+  }
+
+  function closeModal() {
+    setModalMode(null);
+    setPasswordInput("");
+    setConfirmInput("");
+    setModalError(null);
+  }
+
+  async function handleAddDomain(e: FormEvent) {
+    e.preventDefault();
+    if (!urlInput.trim() || !canEdit || busy) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      const next = await invoke<BlockerState>("add_domain", {
+        rawInput: urlInput,
+      });
+      setState(next);
+      setUrlInput("");
+      setStatus("Website added to blocklist.");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveDomain(domain: string) {
+    if (!canEdit || busy) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      const next = await invoke<BlockerState>("remove_domain", { domain });
+      setState(next);
+      setStatus(`Removed ${domain}.`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleBlocking(enabled: boolean) {
+    if (!canEdit || busy) return;
+    clearFeedback();
+    setBusy(true);
+    try {
+      const next = await invoke<BlockerState>("set_blocking_enabled", {
+        enabled,
+      });
+      setState(next);
+      setStatus(enabled ? "Blocking enabled." : "Blocking paused.");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePassword(wantEnabled: boolean) {
+    clearFeedback();
+    if (wantEnabled) {
+      setModalMode("set-password");
+      return;
+    }
+
+    if (state.isUnlocked) {
+      try {
+        const next = await invoke<BlockerState>("disable_password", {
+          password: null,
+        });
+        setState(next);
+        setStatus("Password protection disabled.");
+      } catch (err) {
+        setError(String(err));
+      }
+    } else {
+      setModalMode("disable-password");
+    }
+  }
+
+  async function handleLock() {
+    clearFeedback();
+    try {
+      const next = await invoke<BlockerState>("lock");
+      setState(next);
+      setStatus("Settings locked.");
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleModalSubmit(e: FormEvent) {
+    e.preventDefault();
+    setModalError(null);
+
+    if (modalMode === "set-password") {
+      if (!passwordInput) {
+        setModalError("Password cannot be empty.");
+        return;
+      }
+      if (passwordInput !== confirmInput) {
+        setModalError("Passwords do not match.");
+        return;
+      }
+      try {
+        const next = await invoke<BlockerState>("enable_password", {
+          password: passwordInput,
+        });
+        setState(next);
+        setStatus("Password protection enabled and settings locked.");
+        closeModal();
+      } catch (err) {
+        setModalError(String(err));
+      }
+    } else if (modalMode === "unlock") {
+      try {
+        const next = await invoke<BlockerState>("unlock", {
+          password: passwordInput,
+        });
+        setState(next);
+        setStatus("Settings unlocked.");
+        closeModal();
+      } catch (err) {
+        setModalError(String(err));
+        setPasswordInput("");
+      }
+    } else if (modalMode === "disable-password") {
+      try {
+        const next = await invoke<BlockerState>("disable_password", {
+          password: passwordInput,
+        });
+        setState(next);
+        setStatus("Password protection disabled.");
+        closeModal();
+      } catch (err) {
+        setModalError(String(err));
+        setPasswordInput("");
+      }
+    }
+  }
+
+  const count = state.blockedDomains.length;
+  const activeBlocking = state.isBlockingEnabled && count > 0;
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div>
+          <h1>SiteBlocker</h1>
+          <p className="subtitle">
+            {count === 0
+              ? "No sites blocked yet"
+              : state.isBlockingEnabled
+                ? `Blocking ${count} ${count === 1 ? "site" : "sites"} across all browsers`
+                : `Paused (${count} ${count === 1 ? "site" : "sites"} saved)`}
+          </p>
+        </div>
+
+        <div className="header-actions">
+          <span className={`pill ${activeBlocking ? "pill-active" : ""}`}>
+            {activeBlocking ? "Active" : "Inactive"}
+          </span>
+
+          {state.isPasswordEnabled &&
+            (state.isUnlocked ? (
+              <button className="btn btn-secondary" onClick={handleLock}>
+                Lock
+              </button>
+            ) : (
+              <button
+                className="btn btn-primary"
+                onClick={() => setModalMode("unlock")}
+              >
+                Unlock
+              </button>
+            ))}
+        </div>
+      </header>
+
+      {state.isPasswordEnabled && !state.isUnlocked && (
+        <div className="banner banner-locked">
+          Settings are locked. Unlock with your password to make changes.
+        </div>
+      )}
+
+      <section className="card row-between">
+        <div>
+          <h2>Block Listed Websites</h2>
+          <p className="hint">
+            Applies system-wide to Chrome, Safari, Firefox, Edge, and all other
+            browsers.
+          </p>
+        </div>
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={state.isBlockingEnabled}
+            disabled={!canEdit || busy}
+            onChange={(e) => handleToggleBlocking(e.target.checked)}
+          />
+          <span className="slider" />
+        </label>
+      </section>
+
+      <section className="card">
+        <h2>Blocked URLs / Domains</h2>
+        <form className="add-form" onSubmit={handleAddDomain}>
+          <input
+            type="text"
+            placeholder="e.g. youtube.com or https://reddit.com"
+            value={urlInput}
+            disabled={!canEdit || busy}
+            onChange={(e) => setUrlInput(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!canEdit || busy || !urlInput.trim()}
+          >
+            {busy ? "Applying..." : "Add"}
+          </button>
+        </form>
+
+        <div className="domain-list">
+          {state.blockedDomains.length === 0 ? (
+            <div className="empty-state">No blocked websites yet.</div>
+          ) : (
+            state.blockedDomains.map((domain) => (
+              <div className="domain-row" key={domain}>
+                <span className="domain-name">{domain}</span>
+                <button
+                  className="btn-icon"
+                  disabled={!canEdit || busy}
+                  onClick={() => handleRemoveDomain(domain)}
+                  title={`Remove ${domain}`}
+                >
+                  Remove
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="card row-between">
+        <div>
+          <h2>Require Password to Change Settings</h2>
+          <p className="hint">
+            When enabled, settings cannot be changed without the password.
+          </p>
+        </div>
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={state.isPasswordEnabled}
+            disabled={busy}
+            onChange={(e) => handleTogglePassword(e.target.checked)}
+          />
+          <span className="slider" />
+        </label>
+      </section>
+
+      {error && <div className="feedback feedback-error">{error}</div>}
+      {!error && status && (
+        <div className="feedback feedback-ok">{status}</div>
+      )}
+
+      <footer className="footer">
+        Blocks domains via the OS hosts file (automatically includes{" "}
+        <code>www</code>). If Chrome still loads a blocked site, disable{" "}
+        <strong>Use secure DNS</strong> in Chrome Security settings.
+      </footer>
+
+      {modalMode && (
+        <div className="modal-backdrop" onClick={closeModal}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>
+              {modalMode === "set-password"
+                ? "Set Settings Password"
+                : modalMode === "disable-password"
+                  ? "Disable Password Protection"
+                  : "Unlock Settings"}
+            </h3>
+            <form onSubmit={handleModalSubmit} className="modal-form">
+              <input
+                type="password"
+                autoFocus
+                placeholder="Password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+              />
+              {modalMode === "set-password" && (
+                <input
+                  type="password"
+                  placeholder="Confirm password"
+                  value={confirmInput}
+                  onChange={(e) => setConfirmInput(e.target.value)}
+                />
+              )}
+              {modalError && (
+                <div className="feedback feedback-error">{modalError}</div>
+              )}
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closeModal}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  {modalMode === "set-password"
+                    ? "Enable Password"
+                    : modalMode === "disable-password"
+                      ? "Disable"
+                      : "Unlock"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

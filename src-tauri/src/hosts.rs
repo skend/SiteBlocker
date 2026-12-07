@@ -1,0 +1,289 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+const START_MARKER: &str = "# >>> SiteBlocker START";
+const END_MARKER: &str = "# <<< SiteBlocker END";
+
+/// Returns the platform-specific hosts file path.
+pub fn hosts_file_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from("/etc/hosts")
+    }
+}
+
+/// Normalizes a user-supplied URL or hostname into a canonical lowercase domain.
+/// Examples:
+/// - "https://www.reddit.com/r/all" -> Some("reddit.com")
+/// - "YOUTUBE.COM/watch?v=123"      -> Some("youtube.com")
+/// - "old.reddit.com"               -> Some("old.reddit.com")
+/// - "localhost"                    -> None
+pub fn normalize_domain(raw: &str) -> Option<String> {
+    let mut text = raw.trim().to_ascii_lowercase();
+    if text.is_empty() {
+        return None;
+    }
+
+    // Strip scheme if present (e.g. "https://")
+    if let Some(pos) = text.find("://") {
+        text = text[pos + 3..].to_string();
+    }
+
+    // Strip path, query, fragment
+    if let Some(pos) = text.find(|c| c == '/' || c == '?' || c == '#') {
+        text.truncate(pos);
+    }
+
+    // Strip credentials if present (user:pass@host)
+    if let Some(pos) = text.rfind('@') {
+        text = text[pos + 1..].to_string();
+    }
+
+    // Strip port if present
+    if let Some(pos) = text.rfind(':') {
+        text.truncate(pos);
+    }
+
+    text = text.trim_matches('.').to_string();
+
+    if let Some(stripped) = text.strip_prefix("www.") {
+        if stripped.contains('.') {
+            text = stripped.to_string();
+        }
+    }
+
+    if !text.contains('.') || text == "localhost" || text.contains("..") {
+        return None;
+    }
+
+    let valid = text
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
+    if !valid {
+        return None;
+    }
+
+    Some(text)
+}
+
+fn expanded_hosts(domain: &str) -> Vec<String> {
+    if let Some(bare) = domain.strip_prefix("www.") {
+        if bare.contains('.') {
+            return vec![bare.to_string(), domain.to_string()];
+        }
+        return vec![domain.to_string()];
+    }
+    vec![domain.to_string(), format!("www.{}", domain)]
+}
+
+/// Builds the updated hosts file content while preserving all user/OS entries outside
+/// SiteBlocker's marker block.
+pub fn build_hosts_content(existing: &str, domains: &[String], enabled: bool) -> String {
+    let line_ending = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+
+    let mut cleaned: Vec<String> = Vec::new();
+    let mut inside_block = false;
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == START_MARKER {
+            inside_block = true;
+            continue;
+        }
+        if trimmed == END_MARKER {
+            inside_block = false;
+            continue;
+        }
+        if !inside_block {
+            cleaned.push(line.to_string());
+        }
+    }
+
+    while cleaned.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        cleaned.pop();
+    }
+
+    if enabled && !domains.is_empty() {
+        if !cleaned.is_empty() {
+            cleaned.push(String::new());
+        }
+        cleaned.push(START_MARKER.to_string());
+        let mut seen = HashSet::new();
+        for domain in domains {
+            for host in expanded_hosts(domain) {
+                if seen.insert(host.clone()) {
+                    cleaned.push(format!("0.0.0.0 {}", host));
+                    cleaned.push(format!("::0 {}", host));
+                }
+            }
+        }
+        cleaned.push(END_MARKER.to_string());
+    }
+
+    let mut out = cleaned.join(line_ending);
+    out.push_str(line_ending);
+    out
+}
+
+/// Writes the updated hosts file using native OS privilege elevation and flushes DNS.
+pub fn apply_hosts(domains: &[String], enabled: bool) -> Result<(), String> {
+    let hosts_path = hosts_file_path();
+    let existing = fs::read_to_string(&hosts_path).unwrap_or_default();
+    let updated = build_hosts_content(&existing, domains, enabled);
+
+    let temp_file = std::env::temp_dir().join(format!(
+        "siteblocker-hosts-{}.tmp",
+        rand::random::<u64>()
+    ));
+    fs::write(&temp_file, updated)
+        .map_err(|e| format!("Failed to write temporary hosts file: {}", e))?;
+
+    let result = apply_privileged(&temp_file, &hosts_path);
+    let _ = fs::remove_file(&temp_file);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn apply_privileged(temp_file: &PathBuf, hosts_path: &PathBuf) -> Result<(), String> {
+    let temp_str = shell_escape(&temp_file.to_string_lossy());
+    let hosts_str = shell_escape(&hosts_path.to_string_lossy());
+    let shell_cmd = format!(
+        "cp {} {} && chmod 644 {} && dscacheutil -flushcache && killall -HUP mDNSResponder",
+        temp_str, hosts_str, hosts_str
+    );
+    let applescript = format!(
+        "do shell script \"{}\" with administrator privileges",
+        applescript_escape(&shell_cmd)
+    );
+
+    let output = Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(&applescript)
+        .output()
+        .map_err(|e| format!("Failed to launch macOS privilege prompt: {}", e))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.to_lowercase().contains("user canceled") || stderr.contains("-128") {
+            Err("Administrator authentication was cancelled. No changes were made.".to_string())
+        } else {
+            Err(format!("Failed to update /etc/hosts: {}", stderr))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_privileged(temp_file: &PathBuf, hosts_path: &PathBuf) -> Result<(), String> {
+    let temp_str = temp_file.to_string_lossy().replace('\'', "''");
+    let hosts_str = hosts_path.to_string_lossy().replace('\'', "''");
+    let ps_cmd = format!(
+        "$p = Start-Process cmd -Verb RunAs -PassThru -Wait -WindowStyle Hidden -ArgumentList '/c copy /Y \"{}\" \"{}\" && ipconfig /flushdns'; exit $p.ExitCode",
+        temp_str, hosts_str
+    );
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps_cmd])
+        .output()
+        .map_err(|e| format!("Failed to launch Windows UAC prompt: {}", e))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.to_lowercase().contains("canceled") || stderr.to_lowercase().contains("cancelled")
+        {
+            Err("Administrator authentication was cancelled. No changes were made.".to_string())
+        } else {
+            Err(format!("Failed to update hosts file: {}", stderr))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_privileged(temp_file: &PathBuf, hosts_path: &PathBuf) -> Result<(), String> {
+    let temp_str = shell_escape(&temp_file.to_string_lossy());
+    let hosts_str = shell_escape(&hosts_path.to_string_lossy());
+    let shell_cmd = format!(
+        "cp {} {} && chmod 644 {} && (resolvectl flush-caches 2>/dev/null || systemd-resolve --flush-caches 2>/dev/null || true)",
+        temp_str, hosts_str, hosts_str
+    );
+
+    let output = Command::new("pkexec")
+        .args(["sh", "-c", &shell_cmd])
+        .output()
+        .map_err(|e| format!("Failed to launch pkexec privilege prompt: {}", e))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if output.status.code() == Some(126) || output.status.code() == Some(127) {
+            Err("Administrator authentication was cancelled. No changes were made.".to_string())
+        } else {
+            Err(format!("Failed to update /etc/hosts: {}", stderr))
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shell_escape(val: &str) -> String {
+    format!("'{}'", val.replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "macos")]
+fn applescript_escape(val: &str) -> String {
+    val.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_urls_and_domains() {
+        assert_eq!(
+            normalize_domain("https://www.reddit.com/r/rust"),
+            Some("reddit.com".into())
+        );
+        assert_eq!(
+            normalize_domain("YOUTUBE.COM/watch?v=123"),
+            Some("youtube.com".into())
+        );
+        assert_eq!(
+            normalize_domain("  old.reddit.com  "),
+            Some("old.reddit.com".into())
+        );
+        assert_eq!(normalize_domain("localhost"), None);
+        assert_eq!(normalize_domain("not a url"), None);
+        assert_eq!(normalize_domain(""), None);
+    }
+
+    #[test]
+    fn builds_and_removes_hosts_block_cleanly() {
+        let existing = "127.0.0.1 localhost\n::1 localhost\n";
+        let domains = vec!["reddit.com".to_string()];
+
+        let blocked = build_hosts_content(existing, &domains, true);
+        assert!(blocked.contains("127.0.0.1 localhost"));
+        assert!(blocked.contains("0.0.0.0 reddit.com"));
+        assert!(blocked.contains("::0 reddit.com"));
+        assert!(blocked.contains("0.0.0.0 www.reddit.com"));
+        assert!(blocked.contains("::0 www.reddit.com"));
+
+        let unblocked = build_hosts_content(&blocked, &domains, false);
+        assert!(!unblocked.contains("reddit.com"));
+        assert!(unblocked.contains("127.0.0.1 localhost"));
+    }
+}
