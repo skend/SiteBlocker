@@ -1,6 +1,6 @@
 [package]
 name = "siteblocker"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform system-wide website blocker with password-protected settings"
 authors = ["SiteBlocker Contributors"]
 license = "MIT"
