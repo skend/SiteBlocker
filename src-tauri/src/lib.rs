@@ -16,9 +16,6 @@ fn get_state(state: State<'_, AppState>) -> Result<PublicState, String> {
 #[tauri::command]
 fn add_domain(raw_input: String, state: State<'_, AppState>) -> Result<PublicState, String> {
     let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
-    if !store.can_edit() {
-        return Err("Settings are locked. Unlock with your password first.".to_string());
-    }
     let domain = hosts::normalize_domain(&raw_input)
         .ok_or_else(|| "Enter a valid domain or URL (e.g. youtube.com).".to_string())?;
     if store.config.blocked_domains.contains(&domain) {
@@ -32,8 +29,10 @@ fn add_domain(raw_input: String, state: State<'_, AppState>) -> Result<PublicSta
 #[tauri::command]
 fn remove_domain(domain: String, state: State<'_, AppState>) -> Result<PublicState, String> {
     let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
-    if !store.can_edit() {
-        return Err("Settings are locked. Unlock with your password first.".to_string());
+    if !store.can_remove_domain(&domain) {
+        return Err(
+            "Settings are locked. Unlock with your password to remove blocked sites.".to_string(),
+        );
     }
     store.config.blocked_domains.retain(|d| d != &domain);
     Ok(store.public_state())
@@ -56,7 +55,7 @@ fn set_blocking_enabled(
 async fn apply_changes(state: State<'_, AppState>) -> Result<PublicState, String> {
     let (domains, enabled) = {
         let store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
-        if !store.can_edit() {
+        if !store.can_apply() {
             return Err("Settings are locked. Unlock with your password first.".to_string());
         }
         (
@@ -77,9 +76,6 @@ async fn apply_changes(state: State<'_, AppState>) -> Result<PublicState, String
 #[tauri::command]
 fn discard_changes(state: State<'_, AppState>) -> Result<PublicState, String> {
     let mut store = state.0.lock().map_err(|_| "State lock poisoned".to_string())?;
-    if !store.can_edit() {
-        return Err("Settings are locked. Unlock with your password first.".to_string());
-    }
     store.discard_changes();
     Ok(store.public_state())
 }

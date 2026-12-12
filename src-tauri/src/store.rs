@@ -34,6 +34,7 @@ impl Default for PersistedConfig {
 #[serde(rename_all = "camelCase")]
 pub struct PublicState {
     pub blocked_domains: Vec<String>,
+    pub applied_domains: Vec<String>,
     pub is_blocking_enabled: bool,
     pub is_password_enabled: bool,
     pub is_unlocked: bool,
@@ -74,6 +75,27 @@ impl BlockerStore {
         !self.config.is_password_enabled || self.is_unlocked
     }
 
+    /// While locked, changes are only permitted if they are strictly additive:
+    /// blocking state is unchanged and no already-applied domain is removed.
+    pub fn can_apply(&self) -> bool {
+        if self.can_edit() {
+            return true;
+        }
+        self.config.is_blocking_enabled == self.applied_blocking_enabled
+            && self
+                .applied_domains
+                .iter()
+                .all(|d| self.config.blocked_domains.contains(d))
+    }
+
+    pub fn can_remove_domain(&self, domain: &str) -> bool {
+        if self.can_edit() {
+            return true;
+        }
+        // Allow fixing typos on newly added (not yet applied) domains while locked.
+        !self.applied_domains.iter().any(|d| d == domain)
+    }
+
     pub fn has_pending_changes(&self) -> bool {
         self.config.blocked_domains != self.applied_domains
             || self.config.is_blocking_enabled != self.applied_blocking_enabled
@@ -93,6 +115,7 @@ impl BlockerStore {
     pub fn public_state(&self) -> PublicState {
         PublicState {
             blocked_domains: self.config.blocked_domains.clone(),
+            applied_domains: self.applied_domains.clone(),
             is_blocking_enabled: self.config.is_blocking_enabled,
             is_password_enabled: self.config.is_password_enabled,
             is_unlocked: self.is_unlocked,
@@ -222,5 +245,35 @@ mod tests {
         store.discard_changes();
         assert!(!store.has_pending_changes());
         assert!(store.config.blocked_domains.is_empty());
+    }
+
+    #[test]
+    fn allows_additive_changes_only_while_locked() {
+        let mut store = BlockerStore {
+            config: PersistedConfig {
+                blocked_domains: vec!["reddit.com".into()],
+                is_blocking_enabled: true,
+                is_password_enabled: true,
+                password_salt: Some("salt".into()),
+                password_hash: Some("hash".into()),
+                auto_update_enabled: false,
+            },
+            applied_domains: vec!["reddit.com".into()],
+            applied_blocking_enabled: true,
+            is_unlocked: false,
+            config_path: PathBuf::from("/tmp/siteblocker-unused-test2.json"),
+        };
+
+        assert!(!store.can_edit());
+        assert!(!store.can_remove_domain("reddit.com"));
+
+        // Adding a new domain while locked is allowed and can be applied
+        store.config.blocked_domains.push("youtube.com".into());
+        assert!(store.can_remove_domain("youtube.com"));
+        assert!(store.can_apply());
+
+        // Removing an already-applied domain would not be applyable while locked
+        store.config.blocked_domains.retain(|d| d != "reddit.com");
+        assert!(!store.can_apply());
     }
 }

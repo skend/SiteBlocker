@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 
 interface BlockerState {
   blockedDomains: string[];
+  appliedDomains: string[];
   isBlockingEnabled: boolean;
   isPasswordEnabled: boolean;
   isUnlocked: boolean;
@@ -17,6 +18,7 @@ type ModalMode = null | "set-password" | "unlock" | "disable-password";
 export default function App() {
   const [state, setState] = useState<BlockerState>({
     blockedDomains: [],
+    appliedDomains: [],
     isBlockingEnabled: true,
     isPasswordEnabled: false,
     isUnlocked: true,
@@ -95,7 +97,7 @@ export default function App() {
 
   async function handleAddDomain(e: FormEvent) {
     e.preventDefault();
-    if (!urlInput.trim() || !canEdit || busy) return;
+    if (!urlInput.trim() || busy) return;
     clearFeedback();
     try {
       const next = await invoke<BlockerState>("add_domain", {
@@ -109,7 +111,8 @@ export default function App() {
   }
 
   async function handleRemoveDomain(domain: string) {
-    if (!canEdit || busy) return;
+    const canRemove = canEdit || !state.appliedDomains.includes(domain);
+    if (!canRemove || busy) return;
     clearFeedback();
     try {
       const next = await invoke<BlockerState>("remove_domain", { domain });
@@ -133,7 +136,7 @@ export default function App() {
   }
 
   async function handleApplyChanges() {
-    if (!canEdit || busy || !state.hasPendingChanges) return;
+    if (busy || !state.hasPendingChanges) return;
     clearFeedback();
     setBusy(true);
     try {
@@ -148,7 +151,7 @@ export default function App() {
   }
 
   async function handleDiscardChanges() {
-    if (!canEdit || busy || !state.hasPendingChanges) return;
+    if (busy || !state.hasPendingChanges) return;
     clearFeedback();
     try {
       const next = await invoke<BlockerState>("discard_changes");
@@ -329,7 +332,8 @@ export default function App() {
 
       {state.isPasswordEnabled && !state.isUnlocked && (
         <div className="banner banner-locked">
-          Settings are locked. Unlock with your password to make changes.
+          Settings are locked. You can still add new sites, but unlocking is
+          required to remove blocked sites or change settings.
         </div>
       )}
 
@@ -339,14 +343,14 @@ export default function App() {
           <div className="banner-actions">
             <button
               className="btn btn-secondary"
-              disabled={!canEdit || busy}
+              disabled={busy}
               onClick={handleDiscardChanges}
             >
               Discard
             </button>
             <button
               className="btn btn-primary"
-              disabled={!canEdit || busy}
+              disabled={busy}
               onClick={handleApplyChanges}
             >
               {busy ? "Applying..." : "Apply Changes"}
@@ -381,13 +385,13 @@ export default function App() {
             type="text"
             placeholder="e.g. youtube.com or https://reddit.com"
             value={urlInput}
-            disabled={!canEdit || busy}
+            disabled={busy}
             onChange={(e) => setUrlInput(e.target.value)}
           />
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={!canEdit || busy || !urlInput.trim()}
+            disabled={busy || !urlInput.trim()}
           >
             Add
           </button>
@@ -397,19 +401,32 @@ export default function App() {
           {state.blockedDomains.length === 0 ? (
             <div className="empty-state">No blocked websites yet.</div>
           ) : (
-            state.blockedDomains.map((domain) => (
-              <div className="domain-row" key={domain}>
-                <span className="domain-name">{domain}</span>
-                <button
-                  className="btn-icon"
-                  disabled={!canEdit || busy}
-                  onClick={() => handleRemoveDomain(domain)}
-                  title={`Remove ${domain}`}
-                >
-                  Remove
-                </button>
-              </div>
-            ))
+            state.blockedDomains.map((domain) => {
+              const isPending = !state.appliedDomains.includes(domain);
+              const canRemove = canEdit || isPending;
+              return (
+                <div className="domain-row" key={domain}>
+                  <div className="domain-info">
+                    <span className="domain-name">{domain}</span>
+                    {isPending && (
+                      <span className="pill pill-pending">Pending</span>
+                    )}
+                  </div>
+                  <button
+                    className="btn-icon"
+                    disabled={!canRemove || busy}
+                    onClick={() => handleRemoveDomain(domain)}
+                    title={
+                      canRemove
+                        ? `Remove ${domain}`
+                        : "Unlock settings to remove blocked sites"
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              );
+            })
           )}
         </div>
       </section>

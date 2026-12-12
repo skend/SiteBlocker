@@ -236,9 +236,22 @@ input:disabled {
   border-bottom: none;
 }
 
+.domain-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .domain-name {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13px;
+}
+
+.pill-pending {
+  font-size: 10px;
+  padding: 1px 6px;
+  background: rgba(37, 99, 235, 0.14);
+  color: var(--accent);
 }
 
 .btn-icon {
